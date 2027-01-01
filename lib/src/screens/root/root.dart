@@ -9,7 +9,10 @@ import 'package:cake_wallet/core/node_switching_service.dart';
 import 'package:cake_wallet/core/totp_request_details.dart';
 import 'package:cake_wallet/core/trade_monitor.dart';
 import 'package:cake_wallet/di.dart';
+import 'package:cake_wallet/entities/preferences_key.dart';
 import 'package:cake_wallet/entities/qr_scanner.dart';
+import 'package:cake_wallet/entities/secret_store_key.dart';
+import 'package:cake_wallet/new-ui/pages/settings_page.dart';
 import 'package:cake_wallet/reactions/wallet_utils.dart';
 import 'package:cake_wallet/routes.dart';
 import 'package:cake_wallet/src/screens/auth/auth_page.dart';
@@ -18,6 +21,7 @@ import "package:cake_wallet/src/screens/wallet_connect/services/bottom_sheet_ser
 import 'package:cake_wallet/store/app_store.dart';
 import 'package:cake_wallet/store/authentication_store.dart';
 import 'package:cake_wallet/utils/device_info.dart';
+import 'package:cake_wallet/view_model/dashboard/dashboard_view_model.dart';
 import 'package:cake_wallet/view_model/hardware_wallet/bitbox_view_model.dart';
 import 'package:cake_wallet/view_model/hardware_wallet/ledger_view_model.dart';
 import 'package:cake_wallet/view_model/hardware_wallet/trezor_connect_view_model.dart';
@@ -27,8 +31,13 @@ import 'package:cw_core/utils/socket_health_logger.dart';
 import 'package:cw_core/wallet_base.dart';
 import 'package:cw_core/wallet_type.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:mobx/mobx.dart';
+import 'package:modal_bottom_sheet/modal_bottom_sheet.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:trezor_connect/trezor_connect.dart';
+
+final StreamController<bool> macosTrayVisibilityController = StreamController<bool>.broadcast();
 
 class Root extends StatefulWidget {
   Root({
@@ -77,10 +86,13 @@ class RootState extends State<Root> with WidgetsBindingObserver {
   bool _postFrameCallback;
   bool _requestAuth;
   bool _isUnlockRouteOpen = false;
+  bool _pendingOpenSettings = false;
+  bool _isSettingsSheetOpen = false;
 
   StreamSubscription<Uri?>? stream;
   ReactionDisposer? _walletReactionDisposer;
   ReactionDisposer? _deepLinksReactionDisposer;
+  ReactionDisposer? _macosAuthSettingsDisposer;
   late final AppLifecycleListener _appLifecycleListener;
 
   @override
@@ -102,9 +114,133 @@ class RootState extends State<Root> with WidgetsBindingObserver {
     if (DeviceInfo.instance.isMobile) {
       initUniLinks();
     }
+    if (Platform.isMacOS) {
+      _setupMacosTrayChannel();
+      _ensureMacosLaunchAtLoginDefault();
+    }
+  }
+
+  void _setupMacosTrayChannel() {
+    const MethodChannel('com.cake_wallet/native_utils').setMethodCallHandler((call) async {
+      switch (call.method) {
+        case 'windowShown':
+          macosTrayVisibilityController.add(true);
+          break;
+        case 'windowHidden':
+          macosTrayVisibilityController.add(false);
+          break;
+        case 'trayAction':
+          final args = call.arguments is Map ? Map<String, dynamic>.from(call.arguments as Map) : const <String, dynamic>{};
+          final action = args['action'] as String? ?? '';
+          if (action == 'lock') {
+            await _handleMacosTrayLock();
+          } else if (action == 'settings') {
+            await _handleMacosTraySettings();
+          }
+          break;
+      }
+    });
+
+    _macosAuthSettingsDisposer = reaction(
+      (_) => widget.authenticationStore.state,
+      (AuthenticationState state) {
+        if (_pendingOpenSettings &&
+            (state == AuthenticationState.allowed || state == AuthenticationState.allowedCreate)) {
+          _pendingOpenSettings = false;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            unawaited(_openSettingsInTray());
+          });
+        }
+      },
+    );
+  }
+
+  Future<void> _ensureMacosLaunchAtLoginDefault() async {
+    if (!getIt.isRegistered<SharedPreferences>()) return;
+    final prefs = getIt.get<SharedPreferences>();
+    final initialized = prefs.getBool(PreferencesKey.macosLaunchAtLoginInitialized) ?? false;
+    if (!initialized) {
+      try {
+        final ok = await const MethodChannel('com.cake_wallet/native_utils')
+            .invokeMethod<bool>('setLaunchAtLogin', {'enabled': true});
+        if (ok == true) {
+          await prefs.setBool(PreferencesKey.macosLaunchAtLoginInitialized, true);
+        }
+      } catch (e) {
+        printV('Failed to set default Launch at Login: $e');
+      }
+    }
+  }
+
+  Future<void> _handleMacosTrayLock() async {
+    if (!mounted) return;
+    if (widget.authenticationStore.state != AuthenticationState.allowed ||
+        _isUnlockRouteOpen ||
+        _isInactive) {
+      return;
+    }
+    if (!await widget.authService.canAuthenticate()) return;
+
+    try {
+      await widget.authService.secureStorage.delete(key: SecureKey.lastAuthTimeMilliseconds);
+    } catch (_) {}
+
+    if (mounted) {
+      setState(() {
+        _requestAuth = true;
+        _setInactive(true);
+      });
+      _updateBottomSheetHold();
+    }
+  }
+
+  Future<void> _handleMacosTraySettings() async {
+    if (!mounted) return;
+    final authState = widget.authenticationStore.state;
+    final isLocked = authState == AuthenticationState.installed ||
+        _isUnlockRouteOpen ||
+        _isInactive ||
+        (authState == AuthenticationState.allowed && await widget.authService.requireAuth());
+
+    if (isLocked) {
+      _pendingOpenSettings = true;
+      return;
+    }
+    await _openSettingsInTray();
+  }
+
+  Future<void> _openSettingsInTray() async {
+    if (!mounted || _isSettingsSheetOpen) return;
+    final navContext = widget.navigatorKey.currentContext;
+    if (navContext == null) return;
+
+    if (widget.appStore.wallet != null && getIt.isRegistered<DashboardViewModel>()) {
+      _isSettingsSheetOpen = true;
+      try {
+        await showCupertinoModalBottomSheet<void>(
+          context: navContext,
+          barrierColor: Colors.black.withAlpha(85),
+          builder: (_) => Material(
+            child: NewSettingsPage(
+              dashboardViewModel: getIt.get<DashboardViewModel>(),
+              authService: widget.authService,
+            ),
+          ),
+        );
+      } finally {
+        _isSettingsSheetOpen = false;
+      }
+    } else {
+      widget.navigatorKey.currentState?.pushNamed(Routes.displaySettingsPage);
+    }
   }
 
   Future<AppExitResponse> _onExitRequested() async {
+    try {
+      await widget.appStore.wallet?.save().timeout(const Duration(seconds: 2));
+    } catch (e) {
+      printV("Error saving wallet cache on exit: $e");
+    }
     try {
       await Future.wait([
         if (getIt.isRegistered<LedgerViewModel>()) getIt.get<LedgerViewModel>().close(),
@@ -125,6 +261,10 @@ class RootState extends State<Root> with WidgetsBindingObserver {
     stream?.cancel();
     _walletReactionDisposer?.call();
     _deepLinksReactionDisposer?.call();
+    _macosAuthSettingsDisposer?.call();
+    if (Platform.isMacOS) {
+      const MethodChannel('com.cake_wallet/native_utils').setMethodCallHandler(null);
+    }
     super.dispose();
   }
 
@@ -188,7 +328,15 @@ class RootState extends State<Root> with WidgetsBindingObserver {
         unawaited(widget.appStore.wallet?.resumeUpdates());
         break;
       case AppLifecycleState.hidden:
-        widget.appStore.wallet?.pauseUpdates();
+        final keepMacosBackgroundSync = Platform.isMacOS &&
+            (!getIt.isRegistered<SharedPreferences>() ||
+                (getIt
+                        .get<SharedPreferences>()
+                        .getBool(PreferencesKey.macosBackgroundSyncEnabled) ??
+                    true));
+        if (!keepMacosBackgroundSync) {
+          widget.appStore.wallet?.pauseUpdates();
+        }
         break;
       case AppLifecycleState.paused:
         if (isQrScannerShown) {
@@ -372,6 +520,12 @@ class RootState extends State<Root> with WidgetsBindingObserver {
   void _onUnlockRouteClosed() {
     _isUnlockRouteOpen = false;
     _updateBottomSheetHold();
+    if (_pendingOpenSettings) {
+      _pendingOpenSettings = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_openSettingsInTray());
+      });
+    }
   }
 
   void _updateBottomSheetHold() {

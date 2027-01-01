@@ -1,6 +1,10 @@
+import 'dart:io';
+
+import 'package:cake_wallet/di.dart';
 import 'package:cake_wallet/entities/language_service.dart';
 import 'package:cake_wallet/entities/new_ui_entities/list_item/list_item_selector.dart';
 import 'package:cake_wallet/entities/new_ui_entities/list_item/list_item_toggle.dart';
+import 'package:cake_wallet/entities/preferences_key.dart';
 import 'package:cake_wallet/entities/sync_status_display_mode.dart';
 import 'package:cake_wallet/generated/i18n.dart';
 import 'package:cake_wallet/new-ui/widgets/currency_picker/fiat_currency_picker_sheet.dart';
@@ -19,8 +23,10 @@ import 'package:cake_wallet/utils/responsive_layout_util.dart';
 import 'package:cake_wallet/utils/show_pop_up.dart';
 import 'package:cake_wallet/view_model/settings/display_settings_view_model.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_mobx/flutter_mobx.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class DisplaySettingsPage extends StatelessWidget {
   DisplaySettingsPage(this._displaySettingsViewModel);
@@ -71,32 +77,31 @@ class DisplaySettingsPage extends StatelessWidget {
                 },
               ),
             ),
-            if (responsiveLayoutUtil.shouldRenderMobileUI && DeviceInfo.instance.isMobile)
-              _SettingsGroup(
-                title: S.of(context).theme,
-                child: Column(
-                  spacing: 12,
-                  children: [
-                    PillSegmentedControl<ThemeMode>(
-                      items: ThemeMode.values,
-                      selectedItem: _displaySettingsViewModel.themeMode,
-                      labelFor: (mode) => mode.name[0].toUpperCase() + mode.name.substring(1),
-                      onSelected: _displaySettingsViewModel.setThemeMode,
-                    ),
-                    if (_displaySettingsViewModel.showThemePreview)
-                      Container(
-                        decoration: ShapeDecoration(
-                          color: Theme.of(context).colorScheme.surfaceContainer,
-                          shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(18)),
-                        ),
-                        child: Semantics(
-                          label: S.of(context).color_theme,
-                          child: SettingsThemeChoicesCell(_displaySettingsViewModel),
-                        ),
+            _SettingsGroup(
+              title: S.of(context).theme,
+              child: Column(
+                spacing: 12,
+                children: [
+                  PillSegmentedControl<ThemeMode>(
+                    items: ThemeMode.values,
+                    selectedItem: _displaySettingsViewModel.themeMode,
+                    labelFor: (mode) => mode.name[0].toUpperCase() + mode.name.substring(1),
+                    onSelected: _displaySettingsViewModel.setThemeMode,
+                  ),
+                  if (_displaySettingsViewModel.showThemePreview)
+                    Container(
+                      decoration: ShapeDecoration(
+                        color: Theme.of(context).colorScheme.surfaceContainer,
+                        shape: RoundedSuperellipseBorder(borderRadius: BorderRadius.circular(18)),
                       ),
-                  ],
-                ),
+                      child: Semantics(
+                        label: S.of(context).color_theme,
+                        child: SettingsThemeChoicesCell(_displaySettingsViewModel),
+                      ),
+                    ),
+                ],
               ),
+            ),
             _SettingsGroup(
               title: S.of(context).show_tabs,
               child: NewListSections(
@@ -181,6 +186,7 @@ class DisplaySettingsPage extends StatelessWidget {
                 },
               ),
             ),
+            if (Platform.isMacOS) const _MacosHideToTrayToggle(),
             if (FeatureFlag.customBackgroundEnabled)
               StandardListRow(
                 title: "Custom background",
@@ -340,4 +346,72 @@ class _SettingsGroup extends StatelessWidget {
       ],
     );
   }
+}
+
+class _MacosHideToTrayToggle extends StatefulWidget {
+  const _MacosHideToTrayToggle();
+
+  @override
+  State<_MacosHideToTrayToggle> createState() => _MacosHideToTrayToggleState();
+}
+
+class _MacosHideToTrayToggleState extends State<_MacosHideToTrayToggle>
+    with WidgetsBindingObserver {
+  static const _channel = MethodChannel('com.cake_wallet/native_utils');
+  bool _launchAtLogin = true;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _refreshStatus();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _refreshStatus();
+    }
+  }
+
+  Future<void> _refreshStatus() async {
+    try {
+      final enabled = await _channel.invokeMethod<bool>('getLaunchAtLogin');
+      if (mounted && enabled != null) {
+        setState(() => _launchAtLogin = enabled);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _onChanged(bool value) async {
+    setState(() => _launchAtLogin = value);
+    try {
+      await _channel.invokeMethod<bool>('setLaunchAtLogin', {'enabled': value});
+      await getIt
+          .get<SharedPreferences>()
+          .setBool(PreferencesKey.macosLaunchAtLoginInitialized, true);
+      await _refreshStatus();
+    } catch (_) {}
+  }
+
+  @override
+  Widget build(BuildContext context) => NewListSections(
+        sections: {
+          "macos_tray": [
+            ListItemToggle(
+              keyValue: "display_settings_launch_at_login",
+              label: "Open on startup",
+              subtitle: "Launch silently in the menu bar when you log in",
+              value: _launchAtLogin,
+              onChanged: _onChanged,
+            ),
+          ],
+        },
+      );
 }

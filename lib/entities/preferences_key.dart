@@ -155,6 +155,9 @@ class PreferencesKey {
   static String backgroundSyncLastTrigger(String walletId) =>
       'background_sync_last_trigger_${walletId}';
   static const backgroundSyncNotificationsEnabled = 'background_sync_notifications_enabled';
+  static const macosBackgroundSyncEnabled = 'macos_background_sync_enabled';
+  static const macosHideToTrayEnabled = 'macos_hide_to_tray_enabled';
+  static const macosLaunchAtLoginInitialized = 'macos_launch_at_login_initialized';
   static const enableAutomaticNodeSwitching = 'enable_automatic_node_switching';
   static const syncStatusDisplayMode = 'sync_status_display_mode';
   static const backgroundImage = 'background_image';

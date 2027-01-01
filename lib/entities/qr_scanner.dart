@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math';
 
 import 'package:cake_wallet/generated/i18n.dart';
@@ -9,6 +10,7 @@ import 'package:fast_scanner/fast_scanner.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:modal_bottom_sheet/modal_bottom_sheet.dart';
 import 'package:ur/ur_decoder.dart';
 
@@ -16,6 +18,42 @@ var isQrScannerShown = false;
 
 Future<String?> presentQRScanner(BuildContext context,
     {bool showHelp = false, bool showManualInput = true, bool useModal = false}) async {
+  if (Platform.isMacOS) {
+    isQrScannerShown = true;
+    try {
+      final raw = await const MethodChannel('com.cake_wallet/native_utils')
+          .invokeMethod<dynamic>('scanScreenQR');
+      isQrScannerShown = false;
+      if (raw is Map) {
+        final ok = raw['ok'] == true;
+        final code = raw['code'] as String?;
+        if (ok && code != null && code.isNotEmpty) {
+          return code;
+        }
+        final reason = raw['reason'] as String? ?? 'not_found';
+        if (context.mounted) {
+          final message = reason == 'permission_denied'
+              ? 'Grant Screen Recording permission in System Settings → Privacy & Security → Screen Recording to scan QR codes from your screen.'
+              : 'No QR code found on your screen. Make sure the QR code is clearly visible and try again.';
+          await showPopUp<void>(
+            context: context,
+            builder: (ctx) => AlertWithOneAction(
+              alertTitle: 'Screen QR Scan',
+              alertContent: message,
+              buttonText: S.of(ctx).ok,
+              buttonAction: () => Navigator.of(ctx).pop(),
+            ),
+          );
+        }
+      }
+      return null;
+    } catch (e) {
+      isQrScannerShown = false;
+      printV('macOS screen QR scan error: $e');
+      return null;
+    }
+  }
+
   isQrScannerShown = true;
   try {
     final result = useModal

@@ -117,7 +117,8 @@ class ConnectDevicePageBodyState extends State<ConnectDevicePageBody> {
 
       _bleRefreshTimer = Timer.periodic(const Duration(seconds: 1), (_) => _refreshBleDevices());
 
-      if (Platform.isAndroid) {
+      if (Platform.isAndroid || Platform.isMacOS) {
+        _refreshUsbDevices();
         _usbRefreshTimer = Timer.periodic(const Duration(seconds: 1), (_) => _refreshUsbDevices());
       }
 
@@ -171,8 +172,14 @@ class ConnectDevicePageBodyState extends State<ConnectDevicePageBody> {
     _isRefreshingUsb = true;
     try {
       final dev = await widget.hardwareWalletVM.getAllUsbDevices();
+      if (!mounted) {
+        _isRefreshingUsb = false;
+        return;
+      }
 
-      if (usbDevices.length != dev.length) {
+      final oldKeys = usbDevices.map((d) => d.name).join('|');
+      final newKeys = dev.map((d) => d.name).join('|');
+      if (oldKeys != newKeys || usbDevices.length != dev.length) {
         setState(() => usbDevices = dev);
       }
     } catch(e) {
@@ -266,7 +273,7 @@ class ConnectDevicePageBodyState extends State<ConnectDevicePageBody> {
   }
 
   String get description {
-    if (!Platform.isAndroid) {
+    if (!Platform.isAndroid && !Platform.isMacOS) {
       return S.of(context).connect_your_hardware_wallet_ble;
     }
 
@@ -298,7 +305,8 @@ class ConnectDevicePageBodyState extends State<ConnectDevicePageBody> {
                       Observer(
                         builder: (_) => Offstage(
                           offstage: widget.hardwareWalletVM.isBleEnabled ||
-                              !widget.hardwareWalletVM.hasBluetooth,
+                              !widget.hardwareWalletVM.hasBluetooth ||
+                              (Platform.isMacOS && usbDevices.isNotEmpty),
                           child: Padding(
                             padding: const EdgeInsets.only(left: 20, right: 20, bottom: 20),
                             child: Text(
@@ -371,6 +379,14 @@ class ConnectDevicePageBodyState extends State<ConnectDevicePageBody> {
                                                 Theme.of(context).colorScheme.primary,
                                                 BlendMode.srcIn,
                                               ),
+                                            )
+                                          else if (item.connectionType ==
+                                              HardwareWalletConnectionType.usb)
+                                            CakeImageWidget(
+                                              imageUrl: "assets/images/usb.png",
+                                              width: 20,
+                                              height: 20,
+                                              color: Theme.of(context).colorScheme.primary,
                                             ),
                                           CakeImageWidget(
                                             imageUrl: "assets/new-ui/arrow_forward.svg",

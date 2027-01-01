@@ -1,13 +1,16 @@
 import "dart:async";
+import "dart:io";
 
 import 'package:another_flushbar/flushbar.dart';
 import 'package:cake_wallet/new-ui/widgets/modern_button.dart';
+import 'package:cake_wallet/src/screens/root/root.dart' show macosTrayVisibilityController;
 import "package:cake_wallet/src/widgets/alert_with_two_actions.dart";
 import 'package:cake_wallet/utils/show_bar.dart';
 import "package:cake_wallet/utils/show_pop_up.dart";
 import 'package:mobx/mobx.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/services.dart';
 import 'package:cake_wallet/generated/i18n.dart';
 import 'package:cake_wallet/view_model/auth_state.dart';
 import 'package:cake_wallet/view_model/auth_view_model.dart';
@@ -46,6 +49,8 @@ class AuthPagePinCodeStateImpl extends AuthPageState<AuthPage> {
   final _key = GlobalKey<ScaffoldState>();
   final _pinCodeKey = GlobalKey<PinCodeState>();
   ReactionDisposer? _reaction;
+  StreamSubscription<bool>? _macosVisibilitySub;
+  bool _biometricTriggered = false;
   Flushbar<void>? _authBar;
   Flushbar<void>? _progressBar;
 
@@ -101,12 +106,36 @@ class AuthPagePinCodeStateImpl extends AuthPageState<AuthPage> {
       }
 
       if (widget.authViewModel.isBiometricalAuthenticationAllowed) {
-        await Future<void>.delayed(Duration(milliseconds: 100));
-        await widget.authViewModel.biometricAuth();
+        if (Platform.isMacOS) {
+          final visible = await const MethodChannel('com.cake_wallet/native_utils')
+              .invokeMethod<bool>('isWindowVisible')
+              .catchError((_) => false);
+          if (visible == true) {
+            await _triggerMacosBiometricAuth();
+          } else {
+            _macosVisibilitySub ??= macosTrayVisibilityController.stream.listen((isShown) {
+              if (isShown && mounted && (ModalRoute.of(context)?.isCurrent ?? false)) {
+                unawaited(_triggerMacosBiometricAuth());
+              }
+            });
+          }
+        } else {
+          await Future<void>.delayed(Duration(milliseconds: 100));
+          await widget.authViewModel.biometricAuth();
+        }
       }
     });
 
     super.initState();
+  }
+
+  Future<void> _triggerMacosBiometricAuth() async {
+    if (_biometricTriggered || !mounted) return;
+    _biometricTriggered = true;
+    await Future<void>.delayed(Duration(milliseconds: 100));
+    if (mounted) {
+      await widget.authViewModel.biometricAuth();
+    }
   }
 
   Future<void> _showKeychainNotRestoredAlert() => showPopUp<void>(
@@ -126,6 +155,7 @@ class AuthPagePinCodeStateImpl extends AuthPageState<AuthPage> {
 
   @override
   void dispose() {
+    _macosVisibilitySub?.cancel();
     _reaction?.reaction.dispose();
     super.dispose();
   }

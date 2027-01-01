@@ -144,18 +144,10 @@ abstract class ThemeStoreBase with Store {
     }
   }
 
-  /// Loads and sets the appropriate theme based on platform and installation status
+  /// Loads and sets the appropriate theme based on installation status
   Future<void> _loadAndSetTheme() async {
     final bool isNewInstall = sharedPreferences.getBool(PreferencesKey.isNewInstall) ?? true;
-
-    bool shouldUseMobileTheme =
-        responsiveLayoutUtil.shouldRenderMobileUI && DeviceInfo.instance.isMobile;
-
-    if (shouldUseMobileTheme) {
-      await _handleMobileTheme(isNewInstall);
-    } else {
-      await _handleNonMobileTheme();
-    }
+    await _handleMobileTheme(isNewInstall);
   }
 
   /// Handles theme loading for non-mobile platforms

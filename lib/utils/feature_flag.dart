@@ -8,7 +8,8 @@ class FeatureFlag {
   static const bool isCakePayEnabled = false;
   static const bool isCakePayPurchaseSimulationEnabled = true;
   static const bool isCakePayRedemptionFlowEnabled = false;
-  static bool get isBackgroundSyncEnabled => Platform.isAndroid || Platform.isIOS;
+  static bool get isBackgroundSyncEnabled =>
+      Platform.isAndroid || Platform.isIOS || Platform.isMacOS;
   static bool get isInAppTorEnabled => CakeTor.instance is! CakeTorDisabled;
   static const int verificationWordsCount = kDebugMode || kProfileMode ? 0 : 2;
   static const bool hasDevOptions =

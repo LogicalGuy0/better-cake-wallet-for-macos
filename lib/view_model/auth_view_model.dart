@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mobx/mobx.dart';
 import 'package:cake_wallet/view_model/auth_state.dart';
@@ -122,10 +124,22 @@ abstract class AuthViewModelBase with Store {
 
   @action
   Future<void> biometricAuth() async {
-      if (await _biometricAuth.canCheckBiometrics() && await _biometricAuth.isAuthenticated()) {
-        state = ExecutedSuccessfullyState();
-      } else {
-        state = FailureState("Biometric authentication failed");
+      const channel = MethodChannel('com.cake_wallet/native_utils');
+      if (Platform.isMacOS) {
+        await channel.invokeMethod('setSuppressAutoHide', {'suppress': true}).catchError((_) {});
+      }
+      try {
+        if (await _biometricAuth.canCheckBiometrics() && await _biometricAuth.isAuthenticated()) {
+          state = ExecutedSuccessfullyState();
+        } else {
+          state = FailureState("Biometric authentication failed");
+        }
+      } finally {
+        if (Platform.isMacOS) {
+          await channel.invokeMethod('refocusTrayIfVisible').catchError((_) {});
+          await Future<void>.delayed(const Duration(milliseconds: 350));
+          await channel.invokeMethod('setSuppressAutoHide', {'suppress': false}).catchError((_) {});
+        }
       }
   }
 

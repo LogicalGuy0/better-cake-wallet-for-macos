@@ -948,6 +948,29 @@ abstract class DashboardViewModelBase with Store {
       !settingsStore.usePayjoin &&
       DeviceInfo.instance.isMobile;
 
+  static const _macosNativeChannel = MethodChannel('com.cake_wallet/native_utils');
+  Timer? _macosBackgroundSyncTimer;
+
+  void _startMacosBackgroundSyncTimer() {
+    _macosBackgroundSyncTimer?.cancel();
+    final interval = settingsStore.currentSyncMode.frequency;
+    _macosBackgroundSyncTimer = Timer.periodic(interval, (_) {
+      try {
+        unawaited(wallet.startSync());
+      } catch (e) {
+        printV("macOS background sync tick failed: $e");
+      }
+    });
+  }
+
+  Future<void> _syncMacosTrayState(bool enabled) async {
+    try {
+      await _macosNativeChannel.invokeMethod('setBackgroundSyncEnabled', {'enabled': enabled});
+    } catch (e) {
+      printV("Failed to update macOS background sync tray state: $e");
+    }
+  }
+
   @observable
   bool backgroundSyncEnabled = false;
 
@@ -955,6 +978,18 @@ abstract class DashboardViewModelBase with Store {
   Future<bool> isBackgroundSyncEnabled() async {
     if (!FeatureFlag.isBackgroundSyncEnabled) {
       return false;
+    }
+    if (Platform.isMacOS) {
+      final enabled = sharedPreferences.getBool(PreferencesKey.macosBackgroundSyncEnabled) ?? false;
+      backgroundSyncEnabled = enabled;
+      await _syncMacosTrayState(enabled);
+      if (enabled) {
+        _startMacosBackgroundSyncTimer();
+      } else {
+        _macosBackgroundSyncTimer?.cancel();
+        _macosBackgroundSyncTimer = null;
+      }
+      return enabled;
     }
     final resp = await FlutterDaemon().getBackgroundSyncStatus();
     backgroundSyncEnabled = resp;
@@ -984,12 +1019,14 @@ abstract class DashboardViewModelBase with Store {
       sharedPreferences.setBool(PreferencesKey.backgroundSyncNotificationsEnabled, false);
       return;
     }
-    PermissionStatus permissionStatus = await Permission.notification.status;
-    if (permissionStatus != PermissionStatus.granted) {
-      final resp = await Permission.notification.request();
-      if (resp == PermissionStatus.denied) {
-        throw const SystemPermissionException(
-            Permission.notification, "Notification permission denied");
+    if (!Platform.isMacOS) {
+      PermissionStatus permissionStatus = await Permission.notification.status;
+      if (permissionStatus != PermissionStatus.granted) {
+        final resp = await Permission.notification.request();
+        if (resp == PermissionStatus.denied) {
+          throw const SystemPermissionException(
+              Permission.notification, "Notification permission denied");
+        }
       }
     }
     backgroundSyncNotificationsEnabled = value;
@@ -1095,6 +1132,14 @@ abstract class DashboardViewModelBase with Store {
 
   @action
   Future<void> enableBackgroundSync() async {
+    if (Platform.isMacOS) {
+      await sharedPreferences.setBool(PreferencesKey.macosBackgroundSyncEnabled, true);
+      backgroundSyncEnabled = true;
+      await _syncMacosTrayState(true);
+      _startMacosBackgroundSyncTimer();
+      printV("macOS background sync enabled");
+      return;
+    }
     if (hasBatteryOptimization && batteryOptimizationEnabled) {
       disableBackgroundSync();
       return;
@@ -1107,6 +1152,15 @@ abstract class DashboardViewModelBase with Store {
 
   @action
   Future<void> disableBackgroundSync() async {
+    if (Platform.isMacOS) {
+      await sharedPreferences.setBool(PreferencesKey.macosBackgroundSyncEnabled, false);
+      backgroundSyncEnabled = false;
+      _macosBackgroundSyncTimer?.cancel();
+      _macosBackgroundSyncTimer = null;
+      await _syncMacosTrayState(false);
+      printV("macOS background sync disabled");
+      return;
+    }
     final resp = await FlutterDaemon().stopBackgroundSync();
     printV("Background sync disabled: $resp");
     backgroundSyncEnabled = false;
