@@ -125,9 +125,11 @@ class RootState extends State<Root> with WidgetsBindingObserver {
       switch (call.method) {
         case 'windowShown':
           macosTrayVisibilityController.add(true);
+          await _handleMacosWindowShown();
           break;
         case 'windowHidden':
           macosTrayVisibilityController.add(false);
+          _handleMacosWindowHidden();
           break;
         case 'trayAction':
           final args = call.arguments is Map ? Map<String, dynamic>.from(call.arguments as Map) : const <String, dynamic>{};
@@ -153,6 +155,33 @@ class RootState extends State<Root> with WidgetsBindingObserver {
         }
       },
     );
+  }
+
+  void _handleMacosWindowHidden() {
+    if (!mounted || isQrScannerShown || _isUnlockRouteOpen) return;
+    if (!_isInactive &&
+        (widget.authenticationStore.state == AuthenticationState.allowed ||
+            widget.authenticationStore.state == AuthenticationState.allowedCreate)) {
+      setState(() {
+        _requestAuth = false;
+        _setInactive(true);
+      });
+      _updateBottomSheetHold();
+    }
+  }
+
+  Future<void> _handleMacosWindowShown() async {
+    if (!mounted || !_isInactive || _isUnlockRouteOpen) return;
+    final needsAuth =
+        await widget.authService.canAuthenticate() && await widget.authService.requireAuth();
+    if (!mounted) return;
+    setState(() {
+      _requestAuth = needsAuth;
+      if (!needsAuth) {
+        _setInactive(false);
+      }
+    });
+    _updateBottomSheetHold();
   }
 
   Future<void> _ensureMacosLaunchAtLoginDefault() async {

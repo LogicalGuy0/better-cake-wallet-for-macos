@@ -13,7 +13,7 @@ class MainFlutterWindow: NSWindow {
         NSApp.terminate(nil)
         return true
       case "w":
-        self.orderOut(nil)
+        self.performClose(nil)
         return true
       default:
         break
